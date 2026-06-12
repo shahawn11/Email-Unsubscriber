@@ -25,7 +25,7 @@ export const loginUrlMicrosoft = BASE + "/auth/microsoft/login";
 
 export const api = {
   me: () => req("/api/me"),
-  subscriptions: () => req("/api/subscriptions"),
+  subscriptions: (refresh = false) => req(`/api/subscriptions${refresh ? "?refresh=true" : ""}`),
   unsubscribe: (senders, deletePast) =>
     req("/api/unsubscribe", {
       method: "POST",

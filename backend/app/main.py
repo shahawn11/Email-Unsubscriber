@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from .config import get_settings
 from .db import get_account, init_db, save_account, update_token
+from . import cache
 from .providers.gmail import GmailProvider
 from .providers.microsoft import MicrosoftProvider
 from .unsubscribe import run_unsubscribe
@@ -193,10 +194,27 @@ def logout(resp: Response):
 
 
 # --- subscriptions ----------------------------------------------------------
+def _get_subscriptions(acct: dict, force: bool = False, provider=None):
+    """Return (subscriptions, from_cache, age_seconds), serving a cached scan when fresh."""
+    if not force:
+        cached = cache.get(acct["id"])
+        if cached is not None:
+            return cached, True, cache.age(acct["id"]) or 0.0
+    p = provider or _provider(acct)
+    subs = p.scan_subscriptions(settings.scan_max_messages)
+    cache.set(acct["id"], subs)
+    return subs, False, 0.0
+
+
 @app.get("/api/subscriptions")
-def list_subscriptions(acct: dict = Depends(current_account)):
-    subs = _provider(acct).scan_subscriptions(settings.scan_max_messages)
-    return {"subscriptions": [_sub_view(s) for s in subs]}
+def list_subscriptions(refresh: bool = False, acct: dict = Depends(current_account)):
+    subs, from_cache, age = _get_subscriptions(acct, force=refresh)
+    return {
+        "subscriptions": [_sub_view(s) for s in subs],
+        "cached": from_cache,
+        "age_seconds": int(age),
+        "ttl_seconds": cache.TTL,
+    }
 
 
 def _sub_view(s) -> dict:
@@ -214,7 +232,9 @@ class ActionRequest(BaseModel):
 @app.post("/api/unsubscribe")
 def unsubscribe(req: ActionRequest, acct: dict = Depends(current_account)):
     provider = _provider(acct)
-    subs = {s.sender_email: s for s in provider.scan_subscriptions(settings.scan_max_messages)}
+    # Use the cached scan if available — avoids re-hitting Gmail just to look up methods.
+    subs_list, _, _ = _get_subscriptions(acct, provider=provider)
+    subs = {s.sender_email: s for s in subs_list}
     results = []
     for sender in req.senders:
         sub = subs.get(sender)
@@ -225,10 +245,13 @@ def unsubscribe(req: ActionRequest, acct: dict = Depends(current_account)):
         if req.delete_past:
             res["trashed"] = provider.trash_from_sender(sender)
         results.append(res)
+    cache.invalidate(acct["id"])  # counts/senders changed
     return {"results": results}
 
 
 @app.post("/api/delete")
 def delete_past(req: ActionRequest, acct: dict = Depends(current_account)):
     provider = _provider(acct)
-    return {"results": [{"sender_email": s, "trashed": provider.trash_from_sender(s)} for s in req.senders]}
+    out = [{"sender_email": s, "trashed": provider.trash_from_sender(s)} for s in req.senders]
+    cache.invalidate(acct["id"])
+    return {"results": out}

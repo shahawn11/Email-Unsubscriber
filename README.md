@@ -43,9 +43,6 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ```
 
 ### 3. Install & run
-> ⚠️ On this Mac, the global `PYTHONPATH` leaks the meshclaw toolbox into venvs and
-> breaks compiled wheels. Build the venv from a real mise interpreter and clear
-> `PYTHONPATH` for every command:
 ```bash
 /Users/shahawn/.local/share/mise/installs/python/3.12.13/bin/python3 -m venv .venv
 env PYTHONPATH= .venv/bin/pip install -r requirements.txt

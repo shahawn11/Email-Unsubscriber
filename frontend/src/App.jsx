@@ -16,17 +16,19 @@ export default function App() {
   const [results, setResults] = useState(null);
   const [working, setWorking] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [meta, setMeta] = useState({ cached: false, age: 0 });
 
   useEffect(() => {
     api.me().then(setAccount).catch(() => setAccount(null)).finally(() => setBooting(false));
   }, []);
 
-  const scan = async () => {
+  const scan = async (force = false) => {
     setLoading(true);
     setError("");
     try {
-      const data = await api.subscriptions();
+      const data = await api.subscriptions(force);
       setSubs(data.subscriptions);
+      setMeta({ cached: data.cached, age: data.age_seconds });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -117,7 +119,7 @@ export default function App() {
       {error && <div className="banner err">{error}</div>}
 
       {results ? (
-        <ResultsView results={results} onDone={() => { setResults(null); scan(); }} />
+        <ResultsView results={results} onDone={() => { setResults(null); scan(true); }} />
       ) : loading ? (
         <div className="center col">
           <Spinner size={28} />
@@ -138,7 +140,14 @@ export default function App() {
               <div className="stat-num accent">{selected.size}</div>
               <div className="stat-label">selected</div>
             </div>
-            <button className="link rescan" onClick={scan}>↻ Rescan</button>
+            <div className="cache-note">
+              {meta.cached && (
+                <span className="muted" title="Served from cache; click Rescan to refresh from Gmail">
+                  cached · {meta.age < 60 ? `${meta.age}s` : `${Math.floor(meta.age / 60)}m`} ago
+                </span>
+              )}
+              <button className="link" onClick={() => scan(true)}>↻ Rescan</button>
+            </div>
           </div>
 
           <SubscriptionTable subs={subs} selected={selected} setSelected={setSelected} />
