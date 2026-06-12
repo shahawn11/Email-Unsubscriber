@@ -12,12 +12,10 @@ class Settings(BaseSettings):
 
     # gmail.modify covers reading messages + moving to Trash (but NOT permanent delete).
     # gmail.send is needed to send mailto-style unsubscribe emails on the user's behalf.
+    # The mailbox address is read via users().getProfile, so no openid/email/profile needed.
     google_scopes: list[str] = [
         "https://www.googleapis.com/auth/gmail.modify",
         "https://www.googleapis.com/auth/gmail.send",
-        "openid",
-        "email",
-        "profile",
     ]
 
     # --- Microsoft / Outlook (Graph) ---

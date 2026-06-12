@@ -12,17 +12,31 @@ import requests
 from .providers.base import EmailProvider, Subscription
 
 _TIMEOUT = 15
+_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
 
 
 def _do_one_click(url: str) -> dict:
     resp = requests.post(
         url,
         data="List-Unsubscribe=One-Click",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            # Many unsubscribe endpoints sit behind WAFs (Cloudflare 1010) that
+            # block the default python-requests UA; spoof a browser.
+            "User-Agent": _UA,
+            "Accept": "*/*",
+        },
         timeout=_TIMEOUT,
+        allow_redirects=True,
     )
-    ok = 200 <= resp.status_code < 300
-    return {"method": "one_click", "status": "success" if ok else "failed", "http_status": resp.status_code}
+    ok = resp.status_code < 400  # 2xx/3xx (redirects already followed) = accepted
+    out = {"method": "one_click", "status": "success" if ok else "failed", "http_status": resp.status_code}
+    if not ok:
+        out["detail"] = f"endpoint returned HTTP {resp.status_code}"
+    return out
 
 
 def _do_mailto(provider: EmailProvider, mailto: str) -> dict:

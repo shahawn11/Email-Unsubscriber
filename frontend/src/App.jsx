@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, loginUrl, loginUrlMicrosoft } from "./api.js";
 import SubscriptionTable from "./components/SubscriptionTable.jsx";
 import ResultsView from "./components/ResultsView.jsx";
+import ConfirmModal from "./components/ConfirmModal.jsx";
+import { GmailIcon, OutlookIcon, MailMark, Spinner } from "./components/Icons.jsx";
 
 export default function App() {
   const [account, setAccount] = useState(null);
@@ -13,13 +15,10 @@ export default function App() {
   const [deletePast, setDeletePast] = useState(false);
   const [results, setResults] = useState(null);
   const [working, setWorking] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   useEffect(() => {
-    api
-      .me()
-      .then(setAccount)
-      .catch(() => setAccount(null))
-      .finally(() => setBooting(false));
+    api.me().then(setAccount).catch(() => setAccount(null)).finally(() => setBooting(false));
   }, []);
 
   const scan = async () => {
@@ -40,16 +39,24 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account]);
 
-  const runUnsubscribe = async () => {
-    const senders = [...selected];
-    const verb = deletePast ? `unsubscribe from ${senders.length} sender(s) and move their past emails to Trash` : `unsubscribe from ${senders.length} sender(s)`;
-    if (!window.confirm(`Confirm: ${verb}?`)) return;
+  const totals = useMemo(() => {
+    if (!subs) return { senders: 0, emails: 0 };
+    return { senders: subs.length, emails: subs.reduce((a, s) => a + s.message_count, 0) };
+  }, [subs]);
+
+  const selectedSubs = useMemo(
+    () => (subs || []).filter((s) => selected.has(s.sender_email)),
+    [subs, selected]
+  );
+
+  const doUnsubscribe = async () => {
     setWorking(true);
     setError("");
     try {
-      const data = await api.unsubscribe(senders, deletePast);
+      const data = await api.unsubscribe([...selected], deletePast);
       setResults(data.results);
       setSelected(new Set());
+      setConfirmOpen(false);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -57,26 +64,34 @@ export default function App() {
     }
   };
 
-  if (booting) return <div className="center muted">Loading…</div>;
+  if (booting)
+    return (
+      <div className="center">
+        <Spinner size={28} />
+      </div>
+    );
 
   if (!account)
     return (
-      <div className="center">
-        <div className="hero">
+      <div className="landing">
+        <div className="orb orb-a" />
+        <div className="orb orb-b" />
+        <div className="glass">
+          <MailMark size={48} />
           <h1>Unsubscriber</h1>
-          <p className="muted">
-            Connect your inbox, see every subscription, opt out in bulk, and clean out past
-            emails — all in one place.
+          <p className="sub">
+            Connect your inbox, see every subscription in one place, and opt out in bulk —
+            then clean out the clutter they left behind.
           </p>
           <div className="connect-row">
-            <a className="btn primary" href={loginUrl}>
-              Connect Gmail
+            <a className="btn-provider" href={loginUrl}>
+              <GmailIcon /> Continue with Gmail
             </a>
-            <a className="btn" href={loginUrlMicrosoft}>
-              Connect Outlook
+            <a className="btn-provider" href={loginUrlMicrosoft}>
+              <OutlookIcon /> Continue with Outlook
             </a>
           </div>
-          <p className="fine">We never store your password or email contents.</p>
+          <p className="fine">🔒 We never store your password or email contents.</p>
         </div>
       </div>
     );
@@ -84,11 +99,19 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <strong>Unsubscriber</strong>
-        <span className="muted">{account.email}</span>
-        <button className="link" onClick={() => api.logout().then(() => setAccount(null))}>
-          Disconnect
-        </button>
+        <div className="brand">
+          <MailMark size={26} />
+          <strong>Unsubscriber</strong>
+        </div>
+        <div className="acct">
+          <span className="provider-chip">
+            {account.provider === "microsoft" ? <OutlookIcon size={16} /> : <GmailIcon size={16} />}
+            {account.email}
+          </span>
+          <button className="link" onClick={() => api.logout().then(() => setAccount(null))}>
+            Disconnect
+          </button>
+        </div>
       </header>
 
       {error && <div className="banner err">{error}</div>}
@@ -96,13 +119,31 @@ export default function App() {
       {results ? (
         <ResultsView results={results} onDone={() => { setResults(null); scan(); }} />
       ) : loading ? (
-        <div className="center muted">Scanning your inbox…</div>
+        <div className="center col">
+          <Spinner size={28} />
+          <p className="muted">Scanning your inbox…</p>
+        </div>
       ) : subs ? (
         <>
-          <div className="actionbar">
-            <button className="link" onClick={scan}>
-              ↻ Rescan
-            </button>
+          <div className="stats">
+            <div className="stat">
+              <div className="stat-num">{totals.senders}</div>
+              <div className="stat-label">subscriptions</div>
+            </div>
+            <div className="stat">
+              <div className="stat-num">{totals.emails.toLocaleString()}</div>
+              <div className="stat-label">emails from them</div>
+            </div>
+            <div className="stat">
+              <div className="stat-num accent">{selected.size}</div>
+              <div className="stat-label">selected</div>
+            </div>
+            <button className="link rescan" onClick={scan}>↻ Rescan</button>
+          </div>
+
+          <SubscriptionTable subs={subs} selected={selected} setSelected={setSelected} />
+
+          <div className={`actionbar ${selected.size ? "show" : ""}`}>
             <label className="chk danger">
               <input
                 type="checkbox"
@@ -111,17 +152,21 @@ export default function App() {
               />
               Also move past emails to Trash
             </label>
-            <button
-              className="btn primary"
-              disabled={selected.size === 0 || working}
-              onClick={runUnsubscribe}
-            >
-              {working ? "Working…" : `Unsubscribe (${selected.size})`}
+            <button className="btn primary" disabled={selected.size === 0} onClick={() => setConfirmOpen(true)}>
+              {`Unsubscribe from ${selected.size}`}
             </button>
           </div>
-          <SubscriptionTable subs={subs} selected={selected} setSelected={setSelected} />
         </>
       ) : null}
+
+      <ConfirmModal
+        open={confirmOpen}
+        subs={selectedSubs}
+        deletePast={deletePast}
+        working={working}
+        onConfirm={doUnsubscribe}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </div>
   );
 }

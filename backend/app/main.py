@@ -1,12 +1,19 @@
 """FastAPI app: Google OAuth + subscription scan / unsubscribe / trash."""
+import os
+
+# Google expands email/profile into userinfo.* scopes on return; relax oauthlib's
+# strict equality check so fetch_token doesn't raise "Scope has changed".
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+
 from dataclasses import asdict
 
 import json
+import traceback
 
 import msal
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from google_auth_oauthlib.flow import Flow
 from itsdangerous import BadSignature, URLSafeSerializer
 from pydantic import BaseModel
@@ -29,9 +36,34 @@ app.add_middleware(
 _signer = URLSafeSerializer(settings.session_secret, salt="session")
 
 
+@app.exception_handler(Exception)
+async def _unhandled(request, exc):
+    """Surface the real error to the browser (with CORS headers) instead of an
+    opaque 500 that the CORS layer can't annotate. Full trace goes to the console."""
+    traceback.print_exc()
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"{type(exc).__name__}: {exc}"},
+        headers={
+            "Access-Control-Allow-Origin": settings.frontend_origin,
+            "Access-Control-Allow-Credentials": "true",
+        },
+    )
+
+
 @app.on_event("startup")
 def _startup() -> None:
     init_db()
+
+
+@app.get("/")
+def root():
+    return {"service": "Unsubscriber API", "ok": True}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
 
 # --- session helpers --------------------------------------------------------
@@ -91,20 +123,28 @@ def google_login():
 
 @app.get("/auth/google/callback")
 def google_callback(code: str, state: str | None = None):
-    flow = _flow(state)
-    flow.fetch_token(code=code)
-    creds = flow.credentials
+    try:
+        flow = _flow(state)
+        flow.fetch_token(code=code)
+        creds = flow.credentials
 
-    # Identify the mailbox.
-    from googleapiclient.discovery import build
+        # Identify the mailbox.
+        from googleapiclient.discovery import build
 
-    profile = build("gmail", "v1", credentials=creds, cache_discovery=False).users().getProfile(userId="me").execute()
-    email = profile["emailAddress"]
+        profile = (
+            build("gmail", "v1", credentials=creds, cache_discovery=False)
+            .users()
+            .getProfile(userId="me")
+            .execute()
+        )
+        email = profile["emailAddress"]
 
-    account_id = save_account(email, "gmail", json.loads(creds.to_json()))
-    resp = RedirectResponse(settings.frontend_origin)
-    _set_session(resp, account_id)
-    return resp
+        account_id = save_account(email, "gmail", json.loads(creds.to_json()))
+        resp = RedirectResponse(settings.frontend_origin)
+        _set_session(resp, account_id)
+        return resp
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Google OAuth callback failed: {type(e).__name__}: {e}")
 
 
 # --- Microsoft / Outlook OAuth ---------------------------------------------
