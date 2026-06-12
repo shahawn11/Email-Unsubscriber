@@ -22,6 +22,17 @@ email API (Nylas/Aurinko/Unipile) can implement the same interface later.
    - Authorized redirect URI: `http://localhost:8000/auth/google/callback`
 5. Copy the client ID + secret into `.env`.
 
+### 1b. Microsoft / Outlook (one-time, for the Connect Outlook button)
+1. https://portal.azure.com → **Microsoft Entra ID → App registrations → New registration.**
+   - Supported account types: **personal + work/school** (matches `authority=common`).
+   - Redirect URI (Web): `http://localhost:8000/auth/microsoft/callback`
+2. **API permissions → Microsoft Graph → Delegated:** `Mail.ReadWrite`, `Mail.Send`, `User.Read`, `offline_access`.
+3. **Certificates & secrets → New client secret** → copy the *Value*.
+4. Put the Application (client) ID + secret value into `.env` (`MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET`).
+
+> Same model as Google: this is **one** app registration owned by you. Every Outlook
+> user connects their own mailbox through it — you never hold their password.
+
 ### 2. Environment
 ```bash
 cd backend

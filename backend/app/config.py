@@ -20,6 +20,15 @@ class Settings(BaseSettings):
         "profile",
     ]
 
+    # --- Microsoft / Outlook (Graph) ---
+    microsoft_client_id: str = ""
+    microsoft_client_secret: str = ""
+    microsoft_redirect_uri: str = "http://localhost:8000/auth/microsoft/callback"
+    # "common" = any personal or work/school account. Use a tenant id to restrict.
+    microsoft_authority: str = "https://login.microsoftonline.com/common"
+    # MSAL adds openid/profile/offline_access automatically; refresh tokens require offline_access.
+    microsoft_scopes: list[str] = ["Mail.ReadWrite", "Mail.Send", "User.Read"]
+
     session_secret: str = "dev-insecure-change-me"
     fernet_key: str = ""  # blank => derived from session_secret (dev only)
     db_path: str = "unsubscriber.db"

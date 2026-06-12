@@ -1,6 +1,9 @@
 """FastAPI app: Google OAuth + subscription scan / unsubscribe / trash."""
 from dataclasses import asdict
 
+import json
+
+import msal
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -11,6 +14,7 @@ from pydantic import BaseModel
 from .config import get_settings
 from .db import get_account, init_db, save_account, update_token
 from .providers.gmail import GmailProvider
+from .providers.microsoft import MicrosoftProvider
 from .unsubscribe import run_unsubscribe
 
 settings = get_settings()
@@ -54,12 +58,11 @@ def current_account(session: str | None = Cookie(default=None)) -> dict:
     return acct
 
 
-def _provider(acct: dict) -> GmailProvider:
-    return GmailProvider(
-        token=acct["token"],
-        email=acct["email"],
-        on_token_refresh=lambda t: update_token(acct["id"], __import__("json").loads(t)),
-    )
+def _provider(acct: dict):
+    on_refresh = lambda t: update_token(acct["id"], t if isinstance(t, dict) else json.loads(t))
+    if acct["provider"] == "microsoft":
+        return MicrosoftProvider(token=acct["token"], email=acct["email"], on_token_refresh=on_refresh)
+    return GmailProvider(token=acct["token"], email=acct["email"], on_token_refresh=on_refresh)
 
 
 def _flow(state: str | None = None) -> Flow:
@@ -98,7 +101,41 @@ def google_callback(code: str, state: str | None = None):
     profile = build("gmail", "v1", credentials=creds, cache_discovery=False).users().getProfile(userId="me").execute()
     email = profile["emailAddress"]
 
-    account_id = save_account(email, "gmail", __import__("json").loads(creds.to_json()))
+    account_id = save_account(email, "gmail", json.loads(creds.to_json()))
+    resp = RedirectResponse(settings.frontend_origin)
+    _set_session(resp, account_id)
+    return resp
+
+
+# --- Microsoft / Outlook OAuth ---------------------------------------------
+def _msal_client() -> msal.ConfidentialClientApplication:
+    return msal.ConfidentialClientApplication(
+        settings.microsoft_client_id,
+        authority=settings.microsoft_authority,
+        client_credential=settings.microsoft_client_secret,
+    )
+
+
+@app.get("/auth/microsoft/login")
+def microsoft_login():
+    url = _msal_client().get_authorization_request_url(
+        settings.microsoft_scopes, redirect_uri=settings.microsoft_redirect_uri
+    )
+    return RedirectResponse(url)
+
+
+@app.get("/auth/microsoft/callback")
+def microsoft_callback(code: str):
+    result = _msal_client().acquire_token_by_authorization_code(
+        code, scopes=settings.microsoft_scopes, redirect_uri=settings.microsoft_redirect_uri
+    )
+    if "access_token" not in result:
+        raise HTTPException(400, result.get("error_description", "Microsoft OAuth failed"))
+    if "refresh_token" not in result:
+        raise HTTPException(400, "No refresh token returned (offline_access scope required)")
+    claims = result.get("id_token_claims", {})
+    email = claims.get("preferred_username") or claims.get("email") or "unknown"
+    account_id = save_account(email, "microsoft", {"refresh_token": result["refresh_token"]})
     resp = RedirectResponse(settings.frontend_origin)
     _set_session(resp, account_id)
     return resp

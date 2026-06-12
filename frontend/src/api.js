@@ -21,6 +21,7 @@ async function req(path, opts = {}) {
 }
 
 export const loginUrl = BASE + "/auth/google/login";
+export const loginUrlMicrosoft = BASE + "/auth/microsoft/login";
 
 export const api = {
   me: () => req("/api/me"),

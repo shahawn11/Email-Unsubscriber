@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, loginUrl } from "./api.js";
+import { api, loginUrl, loginUrlMicrosoft } from "./api.js";
 import SubscriptionTable from "./components/SubscriptionTable.jsx";
 import ResultsView from "./components/ResultsView.jsx";
 
@@ -68,9 +68,14 @@ export default function App() {
             Connect your inbox, see every subscription, opt out in bulk, and clean out past
             emails — all in one place.
           </p>
-          <a className="btn primary" href={loginUrl}>
-            Connect Gmail
-          </a>
+          <div className="connect-row">
+            <a className="btn primary" href={loginUrl}>
+              Connect Gmail
+            </a>
+            <a className="btn" href={loginUrlMicrosoft}>
+              Connect Outlook
+            </a>
+          </div>
           <p className="fine">We never store your password or email contents.</p>
         </div>
       </div>
