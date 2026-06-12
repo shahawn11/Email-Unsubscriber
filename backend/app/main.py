@@ -1,0 +1,157 @@
+"""FastAPI app: Google OAuth + subscription scan / unsubscribe / trash."""
+from dataclasses import asdict
+
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from google_auth_oauthlib.flow import Flow
+from itsdangerous import BadSignature, URLSafeSerializer
+from pydantic import BaseModel
+
+from .config import get_settings
+from .db import get_account, init_db, save_account, update_token
+from .providers.gmail import GmailProvider
+from .unsubscribe import run_unsubscribe
+
+settings = get_settings()
+app = FastAPI(title="Unsubscriber API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[settings.frontend_origin],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+_signer = URLSafeSerializer(settings.session_secret, salt="session")
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    init_db()
+
+
+# --- session helpers --------------------------------------------------------
+def _set_session(resp: Response, account_id: int) -> None:
+    resp.set_cookie(
+        "session",
+        _signer.dumps({"aid": account_id}),
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 7,
+    )
+
+
+def current_account(session: str | None = Cookie(default=None)) -> dict:
+    if not session:
+        raise HTTPException(401, "Not connected")
+    try:
+        aid = _signer.loads(session)["aid"]
+    except (BadSignature, KeyError, TypeError):
+        raise HTTPException(401, "Bad session")
+    acct = get_account(aid)
+    if not acct:
+        raise HTTPException(401, "Account not found")
+    return acct
+
+
+def _provider(acct: dict) -> GmailProvider:
+    return GmailProvider(
+        token=acct["token"],
+        email=acct["email"],
+        on_token_refresh=lambda t: update_token(acct["id"], __import__("json").loads(t)),
+    )
+
+
+def _flow(state: str | None = None) -> Flow:
+    client_config = {
+        "web": {
+            "client_id": settings.google_client_id,
+            "client_secret": settings.google_client_secret,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "redirect_uris": [settings.google_redirect_uri],
+        }
+    }
+    flow = Flow.from_client_config(client_config, scopes=settings.google_scopes, state=state)
+    flow.redirect_uri = settings.google_redirect_uri
+    return flow
+
+
+# --- auth -------------------------------------------------------------------
+@app.get("/auth/google/login")
+def google_login():
+    auth_url, _ = _flow().authorization_url(
+        access_type="offline", include_granted_scopes="true", prompt="consent"
+    )
+    return RedirectResponse(auth_url)
+
+
+@app.get("/auth/google/callback")
+def google_callback(code: str, state: str | None = None):
+    flow = _flow(state)
+    flow.fetch_token(code=code)
+    creds = flow.credentials
+
+    # Identify the mailbox.
+    from googleapiclient.discovery import build
+
+    profile = build("gmail", "v1", credentials=creds, cache_discovery=False).users().getProfile(userId="me").execute()
+    email = profile["emailAddress"]
+
+    account_id = save_account(email, "gmail", __import__("json").loads(creds.to_json()))
+    resp = RedirectResponse(settings.frontend_origin)
+    _set_session(resp, account_id)
+    return resp
+
+
+@app.get("/api/me")
+def me(acct: dict = Depends(current_account)):
+    return {"email": acct["email"], "provider": acct["provider"]}
+
+
+@app.post("/auth/logout")
+def logout(resp: Response):
+    resp.delete_cookie("session")
+    return {"ok": True}
+
+
+# --- subscriptions ----------------------------------------------------------
+@app.get("/api/subscriptions")
+def list_subscriptions(acct: dict = Depends(current_account)):
+    subs = _provider(acct).scan_subscriptions(settings.scan_max_messages)
+    return {"subscriptions": [_sub_view(s) for s in subs]}
+
+
+def _sub_view(s) -> dict:
+    d = asdict(s)
+    d["unsub_kind"] = s.unsub.best_kind
+    d.pop("message_ids", None)  # keep payload light
+    return d
+
+
+class ActionRequest(BaseModel):
+    senders: list[str]  # sender_email values
+    delete_past: bool = False  # also move existing mail from these senders to Trash
+
+
+@app.post("/api/unsubscribe")
+def unsubscribe(req: ActionRequest, acct: dict = Depends(current_account)):
+    provider = _provider(acct)
+    subs = {s.sender_email: s for s in provider.scan_subscriptions(settings.scan_max_messages)}
+    results = []
+    for sender in req.senders:
+        sub = subs.get(sender)
+        if not sub:
+            results.append({"sender_email": sender, "status": "not_found"})
+            continue
+        res = run_unsubscribe(provider, sub)
+        if req.delete_past:
+            res["trashed"] = provider.trash_from_sender(sender)
+        results.append(res)
+    return {"results": results}
+
+
+@app.post("/api/delete")
+def delete_past(req: ActionRequest, acct: dict = Depends(current_account)):
+    provider = _provider(acct)
+    return {"results": [{"sender_email": s, "trashed": provider.trash_from_sender(s)} for s in req.senders]}
