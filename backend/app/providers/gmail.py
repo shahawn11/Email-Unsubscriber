@@ -1,6 +1,7 @@
 """Gmail concrete provider built on the Gmail REST API."""
 import base64
 import re
+import time
 from collections import defaultdict
 from email.message import EmailMessage
 from email.utils import parseaddr, parsedate_to_datetime
@@ -67,24 +68,104 @@ class GmailProvider(EmailProvider):
                 break
         return ids[:max_messages]
 
+    def _fetch_metadata(self, ids: list[str], retries: int = 2) -> dict:
+        """Batch-get message headers, retrying any sub-requests that error so a
+        transient failure doesn't silently drop emails (a source of count jitter)."""
+        results: dict[str, dict] = {}
+        pending = list(ids)
+        for attempt in range(retries + 1):
+            if not pending:
+                break
+            failed: list[str] = []
+
+            def _cb(rid, response, exception):
+                if exception is not None or not response:
+                    failed.append(rid)
+                    return
+                results[rid] = response
+
+            for i in range(0, len(pending), _BATCH):
+                batch = self._svc.new_batch_http_request(callback=_cb)
+                for mid in pending[i : i + _BATCH]:
+                    batch.add(
+                        self._svc.users().messages().get(
+                            userId="me",
+                            id=mid,
+                            format="metadata",
+                            metadataHeaders=["From", "Subject", "Date", "List-Unsubscribe", "List-Unsubscribe-Post"],
+                        ),
+                        request_id=mid,
+                    )
+                batch.execute()
+            pending = failed
+            if pending and attempt < retries:
+                time.sleep(0.5 * (attempt + 1))  # backoff before retrying dropped items
+        return results
+
+    def _accurate_counts(self, senders: list[str]) -> dict[str, int]:
+        """Exact total message count per sender. resultSizeEstimate is unreliable
+        (returns wildly wrong values), so we count real message ids: one batched
+        500-result page per sender, then paginate only the high-volume ones."""
+        counts: dict[str, int] = {}
+        more: dict[str, str] = {}  # senders with a next page to finish
+        idx_to_addr = {str(i): a for i, a in enumerate(senders)}
+
+        pending = list(idx_to_addr.items())  # (rid, addr)
+        for attempt in range(3):
+            if not pending:
+                break
+            failed: list[str] = []
+
+            def _cb(rid, response, exception):
+                if exception is not None or not response:
+                    failed.append(rid)
+                    return
+                addr = idx_to_addr[rid]
+                counts[addr] = len(response.get("messages", []))
+                tok = response.get("nextPageToken")
+                if tok:
+                    more[addr] = tok
+
+            for i in range(0, len(pending), _BATCH):
+                batch = self._svc.new_batch_http_request(callback=_cb)
+                for rid, addr in pending[i : i + _BATCH]:
+                    batch.add(
+                        self._svc.users().messages().list(userId="me", q=f"from:{addr}", maxResults=500),
+                        request_id=rid,
+                    )
+                batch.execute()
+            pending = [(rid, idx_to_addr[rid]) for rid in failed]
+            if pending and attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+
+        max_pages = 12  # cap: 500 + 12*500 = up to 6500 counted per sender
+        for addr, tok in more.items():
+            pages = 0
+            while tok and pages < max_pages:
+                r = self._svc.users().messages().list(
+                    userId="me", q=f"from:{addr}", maxResults=500, pageToken=tok
+                ).execute()
+                counts[addr] += len(r.get("messages", []))
+                tok = r.get("nextPageToken")
+                pages += 1
+        return counts
+
     def scan_subscriptions(self, max_messages: int) -> list[Subscription]:
-        # Only messages that carry an unsubscribe header are subscriptions.
+        # Sample the most recent messages to discover subscription senders + methods.
         ids = self._list_message_ids(max_messages, query="list:unsubscribe OR unsubscribe")
         groups: dict[str, dict] = defaultdict(
             lambda: {"count": 0, "last": None, "subject": "", "name": "", "raw_unsub": None, "post": None, "ids": []}
         )
 
-        def _handle(_id, response, exception):
-            if exception or not response:
-                return
+        for response in self._fetch_metadata(ids).values():
             headers = {h["name"].lower(): h["value"] for h in response.get("payload", {}).get("headers", [])}
             raw_unsub = headers.get("list-unsubscribe")
             if not raw_unsub:
-                return
+                continue
             name, addr = parseaddr(headers.get("from", ""))
             addr = addr.lower()
             if not addr:
-                return
+                continue
             g = groups[addr]
             g["count"] += 1
             g["ids"].append(response["id"])
@@ -102,19 +183,8 @@ class GmailProvider(EmailProvider):
             except (TypeError, ValueError, KeyError):
                 pass
 
-        for i in range(0, len(ids), _BATCH):
-            batch = self._svc.new_batch_http_request(callback=_handle)
-            for mid in ids[i : i + _BATCH]:
-                batch.add(
-                    self._svc.users().messages().get(
-                        userId="me",
-                        id=mid,
-                        format="metadata",
-                        metadataHeaders=["From", "Subject", "Date", "List-Unsubscribe", "List-Unsubscribe-Post"],
-                    ),
-                    request_id=mid,
-                )
-            batch.execute()
+        # Replace sampled counts with accurate per-sender totals (stable run-to-run).
+        accurate = self._accurate_counts(list(groups.keys()))
 
         subs: list[Subscription] = []
         for addr, g in groups.items():
@@ -123,7 +193,7 @@ class GmailProvider(EmailProvider):
                     sender_email=addr,
                     sender_name=g["name"],
                     sender_domain=addr.split("@")[-1],
-                    message_count=g["count"],
+                    message_count=accurate.get(addr, g["count"]),
                     last_received=g["last"].isoformat() if g["last"] else None,
                     sample_subject=g["subject"],
                     unsub=_parse_list_unsub(g["raw_unsub"], g["post"]),
