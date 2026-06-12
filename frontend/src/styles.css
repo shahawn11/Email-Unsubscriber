@@ -256,3 +256,19 @@ select {
 .r-pill.warn { background: rgba(251, 191, 36, 0.16); color: var(--amber); }
 .r-pill.err { background: rgba(251, 113, 133, 0.16); color: var(--red); }
 .r-pill.muted { background: rgba(138, 147, 166, 0.14); color: var(--muted); }
+
+/* ---------- Results: trash-past follow-up ---------- */
+.followup {
+  display: flex; align-items: center; gap: 16px; justify-content: space-between;
+  background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: 14px; padding: 14px 16px; margin: 18px 0 4px;
+}
+.followup .muted { font-size: 13px; margin-top: 2px; }
+.followup .btn { white-space: nowrap; }
+.r-trash-btn {
+  background: transparent; border: 1px solid var(--line); color: var(--muted);
+  border-radius: 999px; padding: 5px 11px; font-size: 12.5px; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.r-trash-btn:hover:not(:disabled) { color: var(--red); border-color: var(--red); }
+.r-trash-btn:disabled { opacity: 0.5; cursor: not-allowed; }

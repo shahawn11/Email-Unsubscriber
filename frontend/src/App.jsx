@@ -119,7 +119,11 @@ export default function App() {
       {error && <div className="banner err">{error}</div>}
 
       {results ? (
-        <ResultsView results={results} onDone={() => { setResults(null); scan(true); }} />
+        <ResultsView
+          results={results}
+          onTrash={async (senders) => (await api.deletePast(senders)).results}
+          onDone={() => { setResults(null); scan(true); }}
+        />
       ) : loading ? (
         <div className="center col">
           <Spinner size={28} />
